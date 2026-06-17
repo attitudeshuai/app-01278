@@ -40,8 +40,9 @@ import java.util.Map;
  * <h3>消费类型说明：</h3>
  * <ul>
  *   <li>1 - 充值：会员账户充值</li>
- *   <li>2 - 消费：购买课程、商品等消费</li>
- *   <li>3 - 退款：退款操作</li>
+ *   <li>2 - 购课：购买课程消费</li>
+ *   <li>3 - 购卡：购买会员卡消费</li>
+ *   <li>4 - 其他消费：其他类型消费</li>
  * </ul>
  * 
  * @author fitness
@@ -181,8 +182,9 @@ public class ConsumeController {
     private String getTypeText(Integer type) {
         switch (type) {
             case 1: return "充值";
-            case 2: return "消费";
-            case 3: return "退款";
+            case 2: return "购课";
+            case 3: return "购卡";
+            case 4: return "其他消费";
             default: return "其他";
         }
     }

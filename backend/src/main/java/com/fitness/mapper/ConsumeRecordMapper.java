@@ -30,13 +30,15 @@ public interface ConsumeRecordMapper extends BaseMapper<ConsumeRecord> {
 
     /**
      * 统计收入
+     * 收入类型：type=1（充值）
      */
-    @Select("SELECT COALESCE(SUM(amount), 0) FROM consume_record WHERE amount > 0 AND DATE(create_time) BETWEEN #{startDate} AND #{endDate}")
+    @Select("SELECT COALESCE(SUM(amount), 0) FROM consume_record WHERE type = 1 AND DATE(create_time) BETWEEN #{startDate} AND #{endDate}")
     BigDecimal sumIncome(@Param("startDate") String startDate, @Param("endDate") String endDate);
 
     /**
      * 统计支出
+     * 支出类型：type=2（购课）、type=3（购卡）、type=4（其他消费）
      */
-    @Select("SELECT COALESCE(SUM(ABS(amount)), 0) FROM consume_record WHERE amount < 0 AND DATE(create_time) BETWEEN #{startDate} AND #{endDate}")
+    @Select("SELECT COALESCE(SUM(ABS(amount)), 0) FROM consume_record WHERE type IN (2, 3, 4) AND DATE(create_time) BETWEEN #{startDate} AND #{endDate}")
     BigDecimal sumExpense(@Param("startDate") String startDate, @Param("endDate") String endDate);
 }
