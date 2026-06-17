@@ -51,7 +51,7 @@ public class ConsumeServiceImpl extends ServiceImpl<ConsumeRecordMapper, Consume
         // 创建消费记录
         ConsumeRecord record = new ConsumeRecord();
         record.setMemberId(memberId);
-        record.setType(2); // 充值
+        record.setType(1); // 充值
         record.setAmount(amount);
         record.setBalanceAfter(newBalance);
         record.setDescription(description != null ? description : "会员充值");
