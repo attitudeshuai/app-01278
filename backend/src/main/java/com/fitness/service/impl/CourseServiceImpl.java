@@ -127,61 +127,41 @@ public class CourseServiceImpl extends ServiceImpl<CourseMapper, Course> impleme
     /**
      * 更新课程当前人数
      * <p>
-     * 此方法在预约创建和取消时被调用，用于维护课程的当前报名人数。
-     * 同时会根据人数变化自动更新课程状态。
+     * 使用数据库条件更新保证并发安全，防止超卖。
+     * 增加人数时：仅当 current_count + delta &lt;= max_capacity 时才更新
+     * 减少人数时：确保人数不会出现负数
      * </p>
      * 
-     * <h4>调用场景：</h4>
-     * <ul>
-     *   <li>创建预约时：delta = 1（人数+1）</li>
-     *   <li>取消预约时：delta = -1（人数-1）</li>
-     * </ul>
-     * 
-     * <h4>状态自动转换逻辑：</h4>
-     * <pre>
-     * if (newCount >= maxCapacity) {
-     *     status = 2  // 人数达到上限，标记为已满
-     * } else if (status == 2) {
-     *     status = 1  // 人数低于上限且之前是已满状态，恢复为正常
-     * }
-     * </pre>
-     * 
-     * <h4>为什么需要防止负数：</h4>
+     * <h4>并发安全原理：</h4>
      * <p>
-     * 在极端情况下（如并发取消、数据修复等），人数可能计算为负数，
-     * 这里进行兜底处理，确保人数最小为0。
+     * 数据库的 UPDATE 语句本身是原子操作，配合 WHERE 条件可以保证：
+     * 即使多个请求同时到达，也只有一个请求能满足条件并成功更新，
+     * 其他请求会因为 WHERE 条件不满足而返回影响行数为0。
      * </p>
      * 
      * @param courseId 课程ID
      * @param delta 人数变化量（正数增加，负数减少）
-     * @throws BusinessException 当课程不存在时抛出
+     * @return true表示更新成功，false表示更新失败
      */
     @Override
-    public void updateCurrentCount(Long courseId, int delta) {
+    public boolean updateCurrentCount(Long courseId, int delta) {
         Course course = getById(courseId);
         if (course == null) {
             throw new BusinessException("课程不存在");
         }
         
-        // 计算新的人数，防止出现负数
-        int newCount = course.getCurrentCount() + delta;
-        if (newCount < 0) {
-            newCount = 0;  // 兜底处理，人数最小为0
+        int rows;
+        if (delta > 0) {
+            // 增加人数：使用条件更新保证不会超卖
+            rows = baseMapper.increaseCurrentCount(courseId, delta);
+        } else if (delta < 0) {
+            // 减少人数：使用条件更新防止出现负数
+            rows = baseMapper.decreaseCurrentCount(courseId, -delta);
+        } else {
+            // delta为0，无需更新
+            return true;
         }
         
-        course.setCurrentCount(newCount);
-        
-        // ========== 自动状态转换 ==========
-        // 人数达到最大容量时，自动设置为已满状态
-        if (newCount >= course.getMaxCapacity()) {
-            course.setStatus(2);  // 2-已满
-        } 
-        // 人数低于最大容量且当前是已满状态时，恢复为正常状态
-        // 注意：只有已满状态(2)才会自动恢复，其他状态（如已取消、已结束）不会自动恢复
-        else if (course.getStatus() == 2) {
-            course.setStatus(1);  // 1-正常
-        }
-        
-        updateById(course);
+        return rows > 0;
     }
 }

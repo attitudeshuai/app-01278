@@ -34,6 +34,13 @@ public interface CourseService extends IService<Course> {
 
     /**
      * 更新课程预约人数
+     * <p>
+     * 使用数据库条件更新保证并发安全，防止超卖。
+     * </p>
+     * 
+     * @param courseId 课程ID
+     * @param delta 人数变化量（正数增加，负数减少）
+     * @return true表示更新成功，false表示更新失败（如人数已满、人数不足等）
      */
-    void updateCurrentCount(Long courseId, int delta);
+    boolean updateCurrentCount(Long courseId, int delta);
 }

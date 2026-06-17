@@ -59,13 +59,28 @@ public class ReservationServiceImpl extends ServiceImpl<ReservationMapper, Reser
     /**
      * 创建课程预约
      * <p>
-     * 业务流程：
+     * 业务流程（全部在同一事务中执行，任何一步失败整体回滚：
      * 1. 检查是否重复预约（排除已取消的预约，status != 2）
-     * 2. 验证课程状态（必须为正常状态 status=1）
-     * 3. 验证课程容量（当前人数 < 最大容量）
-     * 4. 验证课程时间（课程未开始）
+     * 2. 验证课程信息（必须为正常状态 status=1、课程未开始）
+     * 3. 前置容量校验（快速失败，减少数据库压力）
+     * 4. 数据库条件更新课程人数（原子操作，并发安全，防止超卖）
      * 5. 创建预约记录（初始状态为0-已预约）
-     * 6. 更新课程当前人数（+1）
+     * </p>
+     * 
+     * <h4>事务保证：
+     * <ul>
+     *   <li>全程在事务保证：人数更新与预约记录创建在同一个事务中，
+     *       若创建预约记录失败时，人数更新会自动回滚，不会出现"人数占了坑但没记录的情况</li>
+     *   <li>若条件更新失败（UPDATE ... WHERE 的原子性，确保高并发下不会超卖</li>
+     *   <li>条件更新返回0行时，表示人数未更新，直接抛出"课程已满"异常</li>
+     * </ul>
+     * 
+     * <h4>并发安全保障：</h4>
+     * <p>
+     * 使用数据库条件更新（UPDATE ... WHERE current_count + delta &lt;= max_capacity）保证原子性。
+     * 即使多个请求同时通过前置校验，也只有一个请求能成功更新人数，
+     * 其他请求会返回影响行数为0，从而抛出"课程已满"异常。
+     * 由于整个方法在事务中，任何一步失败都会整体回滚。
      * </p>
      * 
      * @param memberId 会员ID
@@ -95,25 +110,34 @@ public class ReservationServiceImpl extends ServiceImpl<ReservationMapper, Reser
         if (course.getStatus() != 1) {
             throw new BusinessException("课程不可预约");
         }
-        // 验证课程容量
-        if (course.getCurrentCount() > course.getMaxCapacity()) {
-            throw new BusinessException("课程已满");
+        // 前置容量校验（快速失败，提前拦截明显已满的请求，减少数据库压力）
+        // 注意：这一步仅作快速失败校验，最终的并发安全由后续的数据库条件更新保证
+        if (course.getCurrentCount() >= course.getMaxCapacity()) {
+            throw new BusinessException("课程已满，无法预约");
         }
         // 验证课程时间
         if (course.getStartTime().isBefore(LocalDateTime.now())) {
             throw new BusinessException("课程已开始，无法预约");
         }
         
-        // ========== 3. 创建预约记录 ==========
+        // ========== 3. 数据库条件更新课程人数（原子操作，并发安全的核心保障）
+        // 利用数据库 UPDATE ... WHERE 的原子性，确保高并发下不会超卖
+        // 返回 true：人数 + 状态自动更新（达到上限时自动置为已满状态）
+        // false：表示条件不满足（人数已满），人数未更新，直接抛出异常
+        boolean updateSuccess = courseService.updateCurrentCount(courseId, 1);
+        if (!updateSuccess) {
+            // 条件更新返回0行，说明并发情况下课程已满
+            throw new BusinessException("课程已满，无法预约");
+        }
+        
+        // ========== 4. 创建预约记录（与人数更新在同一事务中）
+        // 若此步失败，事务回滚，第3步的人数更新也会回滚，
+        // 不会出现"人数占了但没预约记录"的情况
         Reservation reservation = new Reservation();
         reservation.setMemberId(memberId);
         reservation.setCourseId(courseId);
         reservation.setStatus(0);  // 0-已预约
         save(reservation);
-        
-        // ========== 4. 更新课程人数 ==========
-        // delta=1 表示增加1人，课程人数满后会自动更新课程状态为2（已满）
-        courseService.updateCurrentCount(courseId, 1);
         
         log.info("创建预约: memberId={}, courseId={}", memberId, courseId);
     }
