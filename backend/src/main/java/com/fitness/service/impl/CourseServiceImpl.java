@@ -130,13 +130,20 @@ public class CourseServiceImpl extends ServiceImpl<CourseMapper, Course> impleme
      * 此方法在预约创建和取消时被调用，用于维护课程的当前报名人数。
      * 同时会根据人数变化自动更新课程状态。
      * </p>
-     * 
+     *
      * <h4>调用场景：</h4>
      * <ul>
      *   <li>创建预约时：delta = 1（人数+1）</li>
      *   <li>取消预约时：delta = -1（人数-1）</li>
      * </ul>
-     * 
+     *
+     * <h4>并发安全（防超卖）：</h4>
+     * <p>
+     * 增加人数时采用数据库条件更新（{@link com.fitness.mapper.CourseMapper#incrementCountIfNotFull}），
+     * 仅当 current_count + delta 不超过 max_capacity 时才更新成功；否则返回 0 行并抛出"课程已满"。
+     * 该判断与更新在单条 SQL 内原子完成，可避免"先读后写"在并发下导致的超卖。
+     * </p>
+     *
      * <h4>状态自动转换逻辑：</h4>
      * <pre>
      * if (newCount >= maxCapacity) {
@@ -145,16 +152,16 @@ public class CourseServiceImpl extends ServiceImpl<CourseMapper, Course> impleme
      *     status = 1  // 人数低于上限且之前是已满状态，恢复为正常
      * }
      * </pre>
-     * 
+     *
      * <h4>为什么需要防止负数：</h4>
      * <p>
      * 在极端情况下（如并发取消、数据修复等），人数可能计算为负数，
-     * 这里进行兜底处理，确保人数最小为0。
+     * 减少人数时通过 GREATEST(..., 0) 兜底处理，确保人数最小为0。
      * </p>
-     * 
+     *
      * @param courseId 课程ID
      * @param delta 人数变化量（正数增加，负数减少）
-     * @throws BusinessException 当课程不存在时抛出
+     * @throws BusinessException 当课程不存在或课程已满（增加人数时）抛出
      */
     @Override
     public void updateCurrentCount(Long courseId, int delta) {
@@ -162,26 +169,16 @@ public class CourseServiceImpl extends ServiceImpl<CourseMapper, Course> impleme
         if (course == null) {
             throw new BusinessException("课程不存在");
         }
-        
-        // 计算新的人数，防止出现负数
-        int newCount = course.getCurrentCount() + delta;
-        if (newCount < 0) {
-            newCount = 0;  // 兜底处理，人数最小为0
+
+        if (delta > 0) {
+            // 预约：条件更新保证"当前人数小于容量时才更新成功"，防止并发超卖
+            int affected = baseMapper.incrementCountIfNotFull(courseId, delta);
+            if (affected == 0) {
+                throw new BusinessException("课程已满");
+            }
+        } else if (delta < 0) {
+            // 取消：减少人数（兜底为0），并在已满时恢复为正常状态
+            baseMapper.decrementCount(courseId, -delta);
         }
-        
-        course.setCurrentCount(newCount);
-        
-        // ========== 自动状态转换 ==========
-        // 人数达到最大容量时，自动设置为已满状态
-        if (newCount >= course.getMaxCapacity()) {
-            course.setStatus(2);  // 2-已满
-        } 
-        // 人数低于最大容量且当前是已满状态时，恢复为正常状态
-        // 注意：只有已满状态(2)才会自动恢复，其他状态（如已取消、已结束）不会自动恢复
-        else if (course.getStatus() == 2) {
-            course.setStatus(1);  // 1-正常
-        }
-        
-        updateById(course);
     }
 }

@@ -92,11 +92,14 @@ public class ReservationServiceImpl extends ServiceImpl<ReservationMapper, Reser
         }
         // 课程状态：0-已取消, 1-正常, 2-已满, 3-已结束
         // 只有状态为1（正常）的课程才能预约
+        if (course.getStatus() == 2) {
+            throw new BusinessException("课程已满");
+        }
         if (course.getStatus() != 1) {
             throw new BusinessException("课程不可预约");
         }
-        // 验证课程容量
-        if (course.getCurrentCount() > course.getMaxCapacity()) {
+        // 验证课程容量：人数达到上限时禁止继续预约，避免超卖
+        if (course.getCurrentCount() >= course.getMaxCapacity()) {
             throw new BusinessException("课程已满");
         }
         // 验证课程时间
