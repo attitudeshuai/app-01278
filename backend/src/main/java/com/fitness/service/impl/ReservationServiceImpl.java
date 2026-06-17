@@ -96,7 +96,7 @@ public class ReservationServiceImpl extends ServiceImpl<ReservationMapper, Reser
             throw new BusinessException("课程不可预约");
         }
         // 验证课程容量
-        if (course.getCurrentCount() >= course.getMaxCapacity()) {
+        if (course.getCurrentCount() > course.getMaxCapacity()) {
             throw new BusinessException("课程已满");
         }
         // 验证课程时间
