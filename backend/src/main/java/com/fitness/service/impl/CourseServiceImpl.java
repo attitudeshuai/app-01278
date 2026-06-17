@@ -1,6 +1,7 @@
 package com.fitness.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.fitness.common.PageResult;
@@ -137,6 +138,13 @@ public class CourseServiceImpl extends ServiceImpl<CourseMapper, Course> impleme
      *   <li>取消预约时：delta = -1（人数-1）</li>
      * </ul>
      * 
+     * <h4>并发安全保障：</h4>
+     * <p>
+     * 使用数据库原子更新（UPDATE ... WHERE）确保并发场景下不会超卖：
+     * 当增加人数时，通过 WHERE 条件确保 current_count + delta <= max_capacity，
+     * 如果更新失败（受影响行数为0），说明课程已满，抛出异常。
+     * </p>
+     * 
      * <h4>状态自动转换逻辑：</h4>
      * <pre>
      * if (newCount >= maxCapacity) {
@@ -146,15 +154,9 @@ public class CourseServiceImpl extends ServiceImpl<CourseMapper, Course> impleme
      * }
      * </pre>
      * 
-     * <h4>为什么需要防止负数：</h4>
-     * <p>
-     * 在极端情况下（如并发取消、数据修复等），人数可能计算为负数，
-     * 这里进行兜底处理，确保人数最小为0。
-     * </p>
-     * 
      * @param courseId 课程ID
      * @param delta 人数变化量（正数增加，负数减少）
-     * @throws BusinessException 当课程不存在时抛出
+     * @throws BusinessException 当课程不存在或课程已满时抛出
      */
     @Override
     public void updateCurrentCount(Long courseId, int delta) {
@@ -163,15 +165,33 @@ public class CourseServiceImpl extends ServiceImpl<CourseMapper, Course> impleme
             throw new BusinessException("课程不存在");
         }
         
-        // 计算新的人数，防止出现负数
-        int newCount = course.getCurrentCount() + delta;
-        if (newCount < 0) {
-            newCount = 0;  // 兜底处理，人数最小为0
+        // ========== 原子更新人数，防止并发超卖 ==========
+        if (delta > 0) {
+            // 增加人数时，使用条件更新确保不超员
+            LambdaUpdateWrapper<Course> updateWrapper = new LambdaUpdateWrapper<>();
+            updateWrapper.eq(Course::getId, courseId)
+                    .apply("current_count + {0} <= max_capacity", delta)
+                    .setSql("current_count = current_count + " + delta);
+            
+            boolean updated = update(updateWrapper);
+            if (!updated) {
+                // 更新失败，说明并发导致课程已满
+                throw new BusinessException("课程已满");
+            }
+        } else {
+            // 减少人数时，防止出现负数
+            LambdaUpdateWrapper<Course> updateWrapper = new LambdaUpdateWrapper<>();
+            updateWrapper.eq(Course::getId, courseId)
+                    .apply("current_count + {0} >= 0", delta)
+                    .setSql("current_count = current_count + " + delta);
+            
+            update(updateWrapper);
         }
         
-        course.setCurrentCount(newCount);
+        // ========== 重新查询并更新状态 ==========
+        course = getById(courseId);
+        int newCount = course.getCurrentCount();
         
-        // ========== 自动状态转换 ==========
         // 人数达到最大容量时，自动设置为已满状态
         if (newCount >= course.getMaxCapacity()) {
             course.setStatus(2);  // 2-已满
