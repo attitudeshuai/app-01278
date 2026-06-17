@@ -13,6 +13,7 @@ import com.fitness.service.CourseService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -128,7 +129,7 @@ public class CourseServiceImpl extends ServiceImpl<CourseMapper, Course> impleme
      * 更新课程当前人数
      * <p>
      * 此方法在预约创建和取消时被调用，用于维护课程的当前报名人数。
-     * 同时会根据人数变化自动更新课程状态。
+     * 使用数据库层面的条件更新防止并发超卖，同时会根据人数变化自动更新课程状态。
      * </p>
      * 
      * <h4>调用场景：</h4>
@@ -136,6 +137,12 @@ public class CourseServiceImpl extends ServiceImpl<CourseMapper, Course> impleme
      *   <li>创建预约时：delta = 1（人数+1）</li>
      *   <li>取消预约时：delta = -1（人数-1）</li>
      * </ul>
+     * 
+     * <h4>防超卖机制：</h4>
+     * <p>
+     * 使用数据库条件更新（乐观锁思路），确保只有在 current_count < max_capacity 时
+     * 才能增加人数，从根本上避免并发场景下的超卖问题。
+     * </p>
      * 
      * <h4>状态自动转换逻辑：</h4>
      * <pre>
@@ -146,30 +153,33 @@ public class CourseServiceImpl extends ServiceImpl<CourseMapper, Course> impleme
      * }
      * </pre>
      * 
-     * <h4>为什么需要防止负数：</h4>
-     * <p>
-     * 在极端情况下（如并发取消、数据修复等），人数可能计算为负数，
-     * 这里进行兜底处理，确保人数最小为0。
-     * </p>
-     * 
      * @param courseId 课程ID
      * @param delta 人数变化量（正数增加，负数减少）
-     * @throws BusinessException 当课程不存在时抛出
+     * @throws BusinessException 当课程不存在或人数已满时抛出
      */
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public void updateCurrentCount(Long courseId, int delta) {
         Course course = getById(courseId);
         if (course == null) {
             throw new BusinessException("课程不存在");
         }
         
-        // 计算新的人数，防止出现负数
-        int newCount = course.getCurrentCount() + delta;
-        if (newCount < 0) {
-            newCount = 0;  // 兜底处理，人数最小为0
+        // ========== 使用条件更新防止并发超卖 ==========
+        // 增加人数时必须满足 current_count < max_capacity
+        // 减少人数时必须满足 current_count + delta >= 0
+        int affectedRows = baseMapper.updateCurrentCountWithCondition(courseId, delta);
+        if (affectedRows == 0) {
+            if (delta > 0) {
+                throw new BusinessException("课程已满，无法预约");
+            } else {
+                throw new BusinessException("人数更新失败");
+            }
         }
         
-        course.setCurrentCount(newCount);
+        // 重新查询最新的课程信息
+        course = getById(courseId);
+        int newCount = course.getCurrentCount();
         
         // ========== 自动状态转换 ==========
         // 人数达到最大容量时，自动设置为已满状态
