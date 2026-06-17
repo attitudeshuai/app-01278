@@ -23,4 +23,42 @@
         ORDER BY c.start_time DESC
     </select>
 
+    <!--
+        条件更新课程当前人数（增加）
+        利用数据库原子性保证并发安全：只有 current_count + delta <= max_capacity 时才更新
+        同时自动更新课程状态：达到上限时 status=2（已满），否则如果之前是已满则恢复为1（正常）
+    -->
+    <update id="increaseCurrentCount">
+        UPDATE course
+        SET current_count = current_count + #{delta},
+            status = CASE
+                WHEN current_count + #{delta} >= max_capacity THEN 2
+                WHEN status = 2 THEN 1
+                ELSE status
+            END,
+            update_time = NOW()
+        WHERE id = #{courseId}
+          AND current_count + #{delta} &lt;= max_capacity
+    </update>
+
+    <!--
+        条件更新课程当前人数（减少）
+        防止人数出现负数，同时自动更新课程状态
+        人数减少后如果低于上限且之前是已满状态，恢复为正常状态
+    -->
+    <update id="decreaseCurrentCount">
+        UPDATE course
+        SET current_count = CASE
+                WHEN current_count - #{delta} &lt; 0 THEN 0
+                ELSE current_count - #{delta}
+            END,
+            status = CASE
+                WHEN current_count - #{delta} &lt; max_capacity AND status = 2 THEN 1
+                ELSE status
+            END,
+            update_time = NOW()
+        WHERE id = #{courseId}
+          AND current_count &gt; 0
+    </update>
+
 </mapper>
